@@ -1,0 +1,316 @@
+---
+title: "Stats 170 Final Project Adventure"
+author: "Preston Gao"
+date: "2026-06-08"
+output: pdf_document
+---
+
+## Introduction and Motivation
+
+  This project paper analyzes the data that is contained in the US Embassy in Beijing, from 2010 to 2014, on the Particulate Matter 2.5 or PM2.5. Particulate matter composed from very small substances or particles that is in the air, that is so small in size that cannot be obstructed by our airways. It is a mixture of tiny solid, liquid, or earthly materials that are present in the air, where inhaling or ingesting large amounts of it would produce adverse health effects. Specifically, a label is added to the particulate matter to measure the size of it for regulatory purposes. In this case, the naming convention Particulate Matter 2.5 (PM2.5) indicates particulate matters that are measured to be roughly 2.5 microns or less in diameter.
+
+  Specifically, inhaling or ingesting large amounts of particulate matters that are less than 10 microns in diameter may directly affect your health. Negative health impacts from particulate matters can be seen through people experiencing problems with lung disease, respiratory issues, aggravated asthma, and much more health problems. As a result, it is apparent that we should try and see if particulate matter of an area can be monitored over time, and observe if any trends or patterns can be seen, as well as forecasting the potential near future observations on concentrations of particulate matter present. Thus, this leads on to the focus of this project and the research question that addresses the data and limitations of PM2.5, as well exploring datasets that will allow us to achieve this.
+  
+  With that in mind, along with methods of time series modeling such as ARIMA or SARIMA, it may be interesting to take a deeper dive into the time series data that contains the particulate matter if a particularly highly populated area and try to glean hidden trends and forecastability of the dataset. 
+  
+## Data
+
+For this project, the data that was utilized was from the UCI Machine Learning Repository, where specifically it contains variables and time data regarding the PM2.5 or particle matter of 2.5 or smaller in diameter, and is named "Beijing PM2.5". The target variable of PM2.5 is measured through micrograms per cubic meter to measure the concentration of the particles. The data itself was donated in 2017, and contains a plethora of data points on the particulate matter of a concentrated area. The data spans from January 1st, 2010 to December 31st, 2014, along with 43,824 hourly observations for the particle matter recorded from the US Embassy in Beijing as the location. Additionally, some meteorological data were also included within the dataset.
+
+The data is hourly, which allows the records to be more precise down to the hour, but may also introduce extra noise to the model if forecasting wishes to be done. Through further analysis, it also appears that the data contains a decent amount of missing values, which should be situated before starting the modeling process. Furthermore, the dataset is composed of almost entirely continuous integer variables, with one variable being categorical, which is "combined wind direction." 
+
+```{r, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(astsa)
+
+# loading in the data
+data <- read.csv("PRSA_data_2010.1.1-2014.12.31.csv")
+str(data)
+head(data, 3) # contains NA values
+```
+
+## Data Cleaning and Preparation
+
+By checking the number of NAs per column by summing up the counts of NAs, we can see that the variable "pm2.5" contains 2067 NA values.  However, it does also appear that all other variables are present, which seems to be helpful in supporting that the missing values appear to be missing at random and without a pattern, although further investigation would be needed to confirm that.
+
+```{r}
+colSums(is.na(data))
+```
+
+
+Once the missing values have been identified in that specific column, the next step that was taken was to clean out all the rows that contain an NA in that column. As a result of that, we would then prepare our data for exploratory data analysis and modeling further down the line.
+
+```{r}
+# removed NA values from the dataset
+clean_pm25 <- data %>%
+  drop_na(pm2.5)
+
+head(clean_pm25)
+```
+
+
+## Exploratory Data Analysis (EDA)
+
+We first begin by taking look at the time series plot of the hourly records of the PM2.5 observation in Beijing. 
+
+```{r}
+# clean hourly data of PM2.5
+tsplot(clean_pm25$pm2.5, col = "red", 
+       main = "Plot of Hourly PM2.5 Records in Beijing from 2010 to 2014",
+       xlab = "Time (Hour)", ylab = "PM2.5 Concentration (ug/m^3)")
+```
+
+Through the time series plot, we can see various spikes happening throughout all 43,000 hourly observations of PM2.5. There does appear to be some initial seasonality, which convex behavior can be seen roughly every 10,000 hours. Additionally, it appears that the variance is not constant, and nor is the mean in this case. Furthermore, it appears that are few extreme values that can also be seen within all the observations, potentially indicating peaks that have been recorded.
+
+We can then try and aggregate the hourly observations into daily components. By doing so, we may be able to smooth out the variability and also help reduce some of the natural noise that are present in hourly data.
+
+```{r}
+daily_pm25 <- clean_pm25 %>%
+  mutate(date = as.Date(paste(year, month, day, sep = "-"))) %>%
+  group_by(date) %>%
+  summarize(
+    daily_pm25 = mean(pm2.5)
+  )
+```
+
+After getting the new dataset that contains averaged daily entries of recorded PM2.5, we can then try to model it again and see if we notice any new differences when compared to the hourly entry dataset.
+
+```{r}
+tsplot(daily_pm25$daily_pm25, main = "Daily Entries of PM2.5 in Beijing from 2010-2014",
+       ylab  = "PM2.5 Concentration (ug/m^3)", xlab = "Time (Day)", col = 3) 
+# non-transformed daily data
+```
+
+As of now, the data seems to have a better variance control over time when compared to the original hourly dataset, but overall, not that big of difference so far. The data still appears to be non-stationary, so let's then take another step and try to mitigate that issue.
+
+```{r}
+log_daily_pm25 <- log(daily_pm25$daily_pm25)
+tsplot(log_daily_pm25, main = "Logged Daily PM2.5 Recordings of Beijing from 2010 to 2014",
+       xlab = "Time (Day)", ylab = "Logged Concentration", col = 3) 
+# logged of clean daily data
+```
+
+By taking the log of the daily PM2.5 column, it appears that we have greatly improved our data towards stationarity. The variance appears to be far more constant overtime, and with the mean also staying constant around 4 as well. There does not appear to be any patterns or trend happening, allowing the logged daily entries to resemble characteristics of Gaussian white noise.
+
+Additionally, let's take another look into how the other numerical variables look when plotted through a time setting with the target variable, PM2.5. We will first aggregate all the other main variables to daily entries as well.
+
+```{r}
+daily <- clean_pm25 %>%
+  mutate(date = as.Date(paste(year, month, day, sep = "-"))) %>%
+  group_by(date) %>%
+  summarize(
+    daily_pm25 = mean(pm2.5),
+    daily_temp = mean(TEMP),
+    daily_pressure = mean(PRES),
+    daily_dewpoint = mean(DEWP)
+  )
+```
+
+
+```{r}
+tsplot(ts.intersect(ts(daily$daily_pm25), ts(daily$daily_temp), ts(daily$daily_pressure), ts(daily$daily_dewpoint)), spaghetti = TRUE, col = c(3, 2, 1, 4), 
+       main = "Time Series Plot for Main Variables", 
+       addLegend = TRUE, location = "topleft", 
+       legend = c( "PM2.5", "Temperature", "Pressure", "Dew Point"), 
+       xlab = "Time (Day)", ylab = "Respective Counts")
+```
+
+From observing this comparison plot, it appears that temperature and dew point appear to be greatly related, indicating that if any modeling were to be involved with these two variables, then only one of the two should be kept. As a result, temperature is conventionally a more interpretable and popular variable to use, so temperature will be chosen above dew point. By analyzing the plot, it also appears that while the pressure data goes down, the temperature data goes up, and the PM2.5 data also drops down with pressure.
+
+Furthermore, we can also analyze the monthly entries of PM2.5 to see if there's any seasonality or patterns with the concentration of the particles over the months of a year.
+
+```{r}
+# monthly data
+monthly_avg <- daily_pm25 %>%
+  mutate(month = lubridate::month(date, label = TRUE)) %>%
+  group_by(month) %>%
+  summarize(avg_pm25_monthly = mean(daily_pm25))
+
+ggplot(monthly_avg, aes(month, avg_pm25_monthly)) + geom_col(fill = "darkgreen") + labs(title = "Monthly PM2.5 Entries for Beijing from 2010 to 2014", 
+       x = "Month", y = "Concentration of PM2.5")
+```
+
+It appears from this plot, that there does not appear to be an obvious pattern in the monthly entries of PM2.5. There is a dip from March to October, but that alone may not conclude any significant findings.
+
+Lastly, we can also take a dive into the summary statistics of the PM2.5 hourly and daily entries to see if we can glean any insights or differences between the two.
+
+```{r}
+# summary stats of the hourly data and daily data
+summary(clean_pm25$pm2.5)
+summary(daily_pm25$daily_pm25)
+``` 
+From the summary table, we can clearly see that the extreme values for the hourly data is larger than the daily entries, which proves the choice to go from hourly to daily data may have reduced noise that would be non-beneficial to model.
+
+## Research Question
+
+After the motivation, data, and exploratory data analysis, many inital insights and directions have been uncovered. As a result, with all things considered, it leads to the research question:
+
+Can daily average PM2.5 concentration at the US Embassy in Beijing from 2010 to 2014 be modeled using ARIMA or SARIMA methods and be used for near future forecasting, while also accounting for missing data, noise, and the limitation of generalization of the model to all of Beijing?
+
+## Modeling Approach
+
+First, we want to quickly compare the ACF and PACF plots of the hourly against the daily PM2.5 data. By wanting to take the log to transform the data to become more like white noise, we must first remove the two observations that equal 0 to proceed with the log for the hourly data.
+
+```{r}
+# have to remove 0s so that we can log that data to make it more stationary white noise
+which(clean_pm25$pm2.5 < 0) # 0
+which(clean_pm25$pm2.5 == 0) # 22305 22310
+
+# filtering for positive pm2.5 values
+pos_clean_pm25 <- clean_pm25 %>%
+  filter(pm2.5 > 0)
+
+which(pos_clean_pm25$pm2.5 == 0) # 0
+```
+
+Then, we take a look at the ACF and PACF of the hourly data to see if it could still be a candidate model.
+
+```{r, results = "hide"}
+tsplot(log(pos_clean_pm25$pm2.5), main = "Logged Hourly Data for PM2.5 at Beijing from 2010 to 2014"
+       , ylab = "Logged Concentration", xlab = "Time (Hour)", col = "red")
+acf2(log((pos_clean_pm25$pm2.5)), max.lag = 72)
+# plots look tempting, but not sufficient enough
+```
+Although the logged hourly data appears to look like Gaussian white noise and the PACF appears to cut off at 2, the ACF seems to be slowly decaying. This may indicate a differencing that may be included, but after adding the differencing, the time series plot seems to deviate from random white noise as a result, with higher clusters towards the mean of y and random spikes.
+
+```{r}
+tsplot(diff(log(pos_clean_pm25$pm2.5)), main = "Differenced Logged Hourly Data for PM2.5 at Beijing from 2010 to 2014", ylab = "Logged Concentration", xlab = "Time (Hour)", col = "red")
+```
+
+But due to the clear PACF cut off at 2 and random white noise time series plot from the hourly data, we can briefly fit a model that matches the PACF and ACF plots to observe initial results for further action.
+
+```{r, results = "hide"}
+# fitting a ARIMA(2, 0, 0)
+sarima(log(pos_clean_pm25$pm2.5), 2, 0, 0)
+```
+The diagnostic plots show that the ACF of Residuals are still holding a lot of autocorrelation and the p-values of Ljung-Box are all greatly significant. As a result, we can do one last try with hourly data and try to model the residuals pattern. The residuals appear to have a peak every 12 lags, so we can try to model that and observe the results.
+
+```{r, results = "hide"}
+# fitting a SARIMA(2, 0, 0, 1, 0, 1, 12)
+sarima(log(pos_clean_pm25$pm2.5), 2, 0, 0, 1, 0, 1, 12)
+```
+
+However, this model appears to still fail in removing the autocorrelation present in the lags, as the p-values for Ljung-Box statistic are all equally significant. As a result, I will move on from the hourly data and go towards modeling the daily aggregated data.
+
+I will continue from the logged daily entries, as the logged data allows the time series plot to nearly match the Gaussian random white noise.
+
+```{r, results = "hide"}
+tsplot(log_daily_pm25, main = "Logged Daily PM2.5 Observations in Beijing from 2010 to 2014",
+       xlab = "Time (Day)", ylab = "Logged Concentration", col = 3)
+# logged of clean daily data, looks more stationary
+acf2(log_daily_pm25) # acf of logged daily data
+```
+
+By also observing the ACF and PACF plots of the logged daily data, we see a clear AR(2) structure, as the PACF cuts off at lag 2 and the ACF tails off quickly. As a result, we can start our model structure by plotting an ARMA(2, 0).
+
+```{r, results = "hide"}
+s1 <- sarima(log_daily_pm25, 2, 0, 0)
+```
+
+By running an ARMA(2, 0) model with the logged daily PM2.5 data, we see a massive difference. The p-values of the Ljung-Box statistic are all way above the significant p-value line, indicating no major autocorrelation structure left in the lags. Additionally, we can see that the Normal Q-Q Plot also contains data points that follow the straight line, indicating that the standard residuals follow normality. Furthermore, both the standardized residuals plot and the ACF of Residuals plot both show lags and data with no pattern, indicating no leftover seasonal or trend that has yet to be modeled. As a result, this is a very promising start, but a few more candidate models may be considered and tested.
+
+```{r, results = "hide"}
+s2 <- sarima(log_daily_pm25, 2, 0, 1)
+```
+
+```{r, results = "hide"}
+s3 <- sarima(log_daily_pm25, 3, 0, 0)
+```
+
+```{r, results = "hide"}
+s4 <- sarima(log_daily_pm25, 2, 0, 0, 1, 0, 0, 30)
+```
+
+```{r, results = "hide"}
+s5 <- sarima(log_daily_pm25, 2, 0, 0, 0, 0, 1, 30)
+```
+
+```{r, results = "hide"}
+s6 <- sarima(log_daily_pm25, 2, 0, 0, 1, 0, 1, 7)
+```
+Here, we can see that there are truly multiple models that include valid diagnostic plots for modeling the logged daily PM2.5 data. I decided to play around with both the autoregressive and moving average of the non-seasonal and seasonal components of the SARIMA model. With the data being daily entries, there may be a underlying seasonal structure every week or month, which led me to those seasonal candidate models.
+
+Every single candidate model had shown no autocorrelation structure left in the lags or the residuals, as well as no remaining patterns or non-normality either. Thus this brings us to our next section: evaluating the the full diagnostics of each model to pick the best one to model the data.
+
+## Diagnostics
+
+```{r}
+# ARMA(2, 0)
+s1$ttable
+s1$ICs
+
+# ARMA(2, 1)
+s2$ttable
+s2$ICs
+
+# ARMA(3, 0)
+s3$ttable
+s3$ICs
+
+# SARIMA(2, 0, 0, 1, 0, 0, 30)
+s4$ttable
+s4$ICs
+
+# SARIMA(2, 0, 0, 0, 0, 1, 30)
+s5$ttable
+s5$ICs
+
+# SARIMA(2, 0, 0, 1, 0, 1, 7)
+s6$ttable
+s6$ICs
+```
+
+We can see that out of all of the coefficient estimates, standard errors, t-values, and p-values, the initial ARMA(2, 0) is the only model to have all significant parameters within the model. Every other model also has significant coefficients for the parameters, but each model also has atleast one parameter that is not significant. Furthermore, if we look at AIC and BIC of the models, we can observe that the ARMA(2, 0) also has the lowest AIC and BIC scores, with 2.174249 and 2.186522 respectively. As a result, with the diagnostic checks, statistical significance, ICs, and the principle of parsimonious, we may conclude that ARMA(2, 0) appears to be a sufficient structure to model the logged daily PM2.5 data.
+
+## Forecasting
+
+With the ARMA(2, 0) structure being the final picked model for this dataset, we may now try to do a near future horizon forecast. 
+
+```{r}
+log_daily_pm25 <- ts(log(daily_pm25$daily_pm25)) # turn the daily aggregations into ts variable
+forecast <- sarima.for(log_daily_pm25, n.ahead = 7, p = 2, d = 0, q = 0, 
+                       main = "7-Day Forecast from ARMA(2, 0) Model on Logged Daily PM2.5", 
+                       xlab = "Time (Day)", ylab = "Logged PM2.5 Concentration")
+
+# take the exponential of the log to get the current original units for the forecast
+exp(forecast$pred)
+```
+
+From the plot, it may be observed that the forecast appears to make sense, as the ARMA models tend to shift towards the mean overtime, which we can see, in the red, from left to right. We also see that the grey bands also widen as time goes on, as the uncertainty for any forecast horizon increases with time. 
+
+As a result, by taking the exponential of the logged forecast PM2.5 concentration predictions for the next 7 days, we get:
+
+Day 1: 25.60289 
+
+Day 2: 56.16952
+
+Day 3: 74.77783 
+
+Day 4: 76.99694 
+
+Day 5: 74.59369 
+
+Day 6: 72.90885 
+
+Day 7: 72.35950
+
+
+## Conclusion
+
+Ultimately, through trying to model and forecast the PM2.5 concentration in Beijing, China, it has shown promising results in the validity and diagnostics of the models that were tested. By switching from hourly data to daily data, the variance and noise within the data were greatly mitigated, resulting in a better, parsimonious model. 
+
+Through looking at the different ACF and PACF plots, SARIMA diagnostic plots, the coefficients, and the IC scores, the resulting final model was an ARMA(2, 0) or AR(2) model. It, at the end, out performed any candidate model that was more complex through the coefficient significance and IC scores. 
+
+Furthermore, by picking the best model out of the candidates, we were able to create a working, 7-day horizon forecast, that matches with the theory behind ARMA models. The model was able to forecast more precisely the next 3 days of predictions, but then converges to the mean and also increases its confidence interval bands. Although it would be more interesting to have a better long-run forecasting model, it is typically hard to achieve without overfitting and the current AR(2) model was still able to meet its expectations. 
+
+However, a few limitations may still be noted for this project. The model is able to capture short-term dependence but is lacking external variables that could also help explain the variation of the model. If the predictor variables do have some correlation with the target PM2.5 variable, we could potentially see a more accurate model at the end. Furthermore, the model is still only able to predict values that stem from this specific distribution of PM2.5 observations from the US Embassy in Beijing, and may be inaccurate to generalize to other areas with particulate matter. Additionally, converting the data from hourly to daily may have caused us to lose some valuable information, and some of the extreme spikes present in the data would have still been hard to model. Moreover, the data originally also came with missing values, so there may be some missing gaps and hidden insights that could have been more present, if the data were to have been more complete.
+
+Although the ARIMA and SARIMA models were able to capture the behavior and structure of the daily PM2.5 concentrations, an extension to the modeling of ARMAX or SARIMAX could be implemented in the future. By using exogenous variables and also modeling the residual structure of the linear models, we may be able to get more components explaining the variance of the target variable, and lead us to a more robust prediction. As a result, future improvements to the current model set-up could use external drivers, and see if that can improve upon the SARIMA and ARMA models we found in this project.
+
+## References
+
+https://archive.ics.uci.edu/dataset/381/beijing+pm2+5+data
+
+https://ww2.arb.ca.gov/resources/inhalable-particulate-matter-and-health
+
+https://www.epa.gov/pm-pollution/health-and-environmental-effects-particulate-matter-pm
